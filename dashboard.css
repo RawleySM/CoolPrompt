@@ -1,0 +1,56 @@
+Screen {
+    layout: horizontal;
+    overflow: hidden;
+}
+
+#main-container {
+    layout: horizontal;
+    width: 100%;
+    height: 100%;
+}
+
+#left-pane {
+    width: 30%;
+    height: 100%;
+    border: heavy $primary;
+    padding: 1 2;
+    overflow: auto;
+}
+
+#middle-pane {
+    width: 45%;
+    height: 100%;
+    border: heavy $primary;
+    padding: 0 1;
+    overflow: auto;
+}
+
+#right-pane {
+    width: 25%;
+    height: 100%;
+    border: heavy $primary;
+    padding: 1;
+    overflow: auto;
+}
+
+#prompt-input {
+    width: 100%;
+    margin-bottom: 1;
+}
+
+#send-button {
+    width: 100%;
+}
+
+.label {
+    margin-bottom: 1;
+    text-style: bold;
+}
+
+#activity-log {
+    height: 100%;
+}
+
+#latency-chart, #token-chart {
+    padding: 1;
+}
