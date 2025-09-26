@@ -1,119 +1,124 @@
+import json
 import time
-from selenium import webdriver
-from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.common.by import By
-from selenium.webdriver.remote.webelement import WebElement
-from selenium.common.exceptions import NoSuchElementException, TimeoutException
-from selenium.webdriver.common.keys import Keys
+import logging
+from playwright.sync_api import Page, BrowserContext, expect, Error
 
-# --- USER CONFIGURATION ---
-# IMPORTANT: You must find the correct selectors for each service's UI elements
-# using your browser's Developer Tools (F12). These are only placeholders.
-# The format is ("by", "selector"), e.g., ("css", "#my-id") or ("xpath", "//div[@class='chat']")
-SERVICE_CONFIG = {
-    "gemini": {
-        "url_match": "gemini.google.com",
-        "input_selector": ("css", "div.ql-editor.textarea"),  # Placeholder
-        "output_selector": ("css", "response-container"),  # Placeholder
-        "submit_button_selector": ("css", "button.send-button"), # Placeholder, may not be needed if Enter works
-    },
-    "deepseek": {
-        "url_match": "chat.deepseek.com",
-        "input_selector": ("css", "textarea"),  # Placeholder
-        "output_selector": ("css", "div.message-content"),  # Placeholder
-        "submit_button_selector": None, # Placeholder, assuming Enter works
-    },
-    "manus": {
-        "url_match": "manus.ai",  # This is a guess, please verify the URL
-        "input_selector": ("css", "textarea#prompt"),  # Placeholder
-        "output_selector": ("css", "div.response"),  # Placeholder
-        "submit_button_selector": ("css", "button[type='submit']"), # Placeholder
-    }
-}
+# --- Constants & Setup ---
+CONFIG_FILE = "browser_config.json"
+# The user data directory for the main application's browser instance.
+USER_DATA_DIR = "./chrome_runtime_profile"
 
-def attach_to_chrome(port=9222):
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+
+try:
+    with open(CONFIG_FILE, 'r') as f:
+        BROWSER_CONFIG = json.load(f)
+    logging.info(f"Successfully loaded configuration from {CONFIG_FILE}")
+except FileNotFoundError:
+    raise SystemExit(f"Error: Configuration file '{CONFIG_FILE}' not found. Please create it from 'browser_config.json.template' and fill in the selectors.")
+except json.JSONDecodeError:
+    raise SystemExit(f"Error: Could not decode JSON from '{CONFIG_FILE}'. Please ensure it is a valid JSON file.")
+
+def wait_for_response_completion(page: Page, output_selector: str, timeout_seconds=3.0, poll_interval=0.2):
     """
-    Attaches Selenium to a running Chrome instance.
-    The user must start Chrome with: "chrome.exe --remote-debugging-port=9222"
+    Waits for the text content of an element to stop changing.
+    This indicates the AI has finished its streaming response.
     """
-    chrome_options = Options()
-    chrome_options.add_experimental_option("debuggerAddress", f"127.0.0.1:{port}")
     try:
-        driver = webdriver.Chrome(options=chrome_options)
-        return driver
-    except Exception as e:
-        print(f"Error attaching to Chrome: {e}")
-        print("Please ensure Chrome is running with remote debugging enabled on the specified port.")
-        return None
+        # Wait for the last matching element to be visible. This is usually the latest response.
+        output_element = page.locator(output_selector).last
+        expect(output_element).to_be_visible(timeout=15000)
 
-def wait_for_response_completion(output_element: WebElement, timeout_seconds=2.0, poll_interval=0.2):
-    """
-    Waits for the text content of a web element to stop changing, which
-    indicates the AI has finished its streaming response.
-    """
-    last_text = output_element.text
-    last_change_time = time.time()
+        last_text = output_element.inner_text()
+        last_change_time = time.time()
 
-    while time.time() - last_change_time < timeout_seconds:
-        time.sleep(poll_interval)
-        current_text = output_element.text
-        if current_text != last_text:
-            last_text = current_text
-            last_change_time = time.time()
+        while time.time() - last_change_time < timeout_seconds:
+            time.sleep(poll_interval)
+            current_text = output_element.inner_text()
+            if current_text != last_text:
+                last_text = current_text
+                last_change_time = time.time()
 
-    return last_text
+        return last_text
+    except Error as e:
+        logging.error(f"Playwright error while waiting for response on {page.url}: {e}")
+        return f"Error: Could not find or track the response element with selector '{output_selector}'. The site's layout may have changed."
 
-def get_ai_response(driver, service_name, prompt):
+def get_ai_response(context: BrowserContext, service_name: str, prompt: str) -> str:
     """
-    Finds the correct tab, enters the prompt, and scrapes the response.
+    Finds the correct page/tab for a service, sends a prompt, and scrapes the response.
     """
-    config = SERVICE_CONFIG.get(service_name.lower())
+    config = BROWSER_CONFIG.get(service_name)
     if not config:
-        raise ValueError(f"Configuration for service '{service_name}' not found.")
+        raise ValueError(f"Service '{service_name}' not found in {CONFIG_FILE}")
 
-    original_window = driver.current_window_handle
-    found_tab = False
-    for window_handle in driver.window_handles:
-        driver.switch_to.window(window_handle)
-        if config["url_match"] in driver.current_url:
-            found_tab = True
-            break
+    page = None
+    # Find if a page with the service's URL is already open
+    for p in context.pages:
+        try:
+            # Use 'startswith' to match URLs like claude.ai/chats and claude.ai/chat/some-id
+            if p.url.startswith(config["url"]):
+                page = p
+                logging.info(f"Found existing page for {service_name} at {p.url}")
+                break
+        except Error: # Page might be closed or in a weird state
+            continue
 
-    if not found_tab:
-        driver.switch_to.window(original_window)
-        raise Exception(f"Tab for {service_name} not found. Ensure it's open.")
+    # If no page is found, create a new one
+    if not page:
+        logging.info(f"No existing page found for {service_name}. Creating a new one...")
+        page = context.new_page()
+        page.goto(config["url"], wait_until="domcontentloaded", timeout=60000)
+
+    page.bring_to_front()
 
     try:
-        input_box = driver.find_element(*config["input_selector"])
-        input_box.clear()
-        input_box.send_keys(prompt)
+        # Interact with the page using the loaded selectors
+        input_box = page.locator(config["input_selector"])
+        # Wait for the element to be visible and editable
+        expect(input_box).to_be_visible(timeout=15000)
+        expect(input_box).to_be_editable(timeout=5000)
 
-        if config.get("submit_button_selector"):
-            driver.find_element(*config["submit_button_selector"]).click()
-        else:
-            input_box.send_keys(Keys.RETURN)
+        input_box.fill(prompt)
+        input_box.press("Enter")
 
-        time.sleep(2)  # Wait for the response to begin generating
+        # Wait for the response to generate and return it
+        response_text = wait_for_response_completion(page, config["output_selector"])
 
-        output_area = driver.find_element(*config["output_selector"])
-        final_response = wait_for_response_completion(output_area)
-
-        return final_response
-
-    except (NoSuchElementException, TimeoutException) as e:
-        error_message = f"Error with {service_name}: Could not find a UI element. The site's layout may have changed or the selectors in SERVICE_CONFIG are incorrect. Details: {e}"
-        print(error_message)
-        return error_message
-    finally:
-        driver.switch_to.window(original_window)
+        return response_text
+    except Error as e:
+        logging.error(f"Playwright error during interaction with {service_name}: {e}")
+        return f"Error: Failed to interact with {service_name}. The selectors in {CONFIG_FILE} might be outdated."
 
 if __name__ == '__main__':
-    print("This script is a module and is not intended to be run directly.")
-    print("It provides functions to be used by the main dashboard application.")
-    print("\nExample usage:")
-    print("1. Start Chrome with: chrome.exe --remote-debugging-port=9222")
-    print("2. In your main script: ")
-    print("   driver = attach_to_chrome()")
-    print("   if driver:")
-    print("       response = get_ai_response(driver, 'gemini', 'Tell me a joke.')")
-    print("       print(response)")
+    # This block is for standalone testing of the automator module.
+    # It requires a 'browser_config.json' to be present and configured.
+    from playwright.sync_api import sync_playwright
+
+    print("--- Running Web Automator Standalone Test ---")
+
+    with sync_playwright() as p:
+        try:
+            browser_context = p.chromium.launch_persistent_context(USER_DATA_DIR, headless=False)
+            print(f"Browser launched with user data directory: {USER_DATA_DIR}")
+            print("If this is the first run, please log into all services (Gemini, etc.).")
+            print("Close the browser when you are done to continue the test.")
+
+            if "gemini" in BROWSER_CONFIG:
+                test_prompt = "Write a very short, three-line poem about the sea."
+                print(f"\nTesting with 'gemini'. Sending prompt: '{test_prompt}'")
+                response = get_ai_response(browser_context, "gemini", test_prompt)
+                print("\n--- Response from Gemini ---")
+                print(response)
+            else:
+                print("\n'gemini' not found in config, skipping test.")
+
+        except Error as e:
+            print(f"\nA Playwright error occurred: {e}")
+        except FileNotFoundError:
+             print(f"Error: {CONFIG_FILE} not found. Please create it from the template.")
+        finally:
+            print("\nClosing browser context.")
+            if 'browser_context' in locals():
+                browser_context.close()
+    print("--- Standalone Test Complete ---")

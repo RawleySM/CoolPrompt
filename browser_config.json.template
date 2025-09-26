@@ -1,0 +1,24 @@
+{
+    "_comment": "This is a template. Rename this file to 'browser_config.json' and fill in the correct CSS selectors. To find a selector, go to the website, right-click the element (e.g., the text input box), and choose 'Inspect'. In the developer tools, right-click the highlighted HTML element and choose 'Copy > Copy selector'.",
+
+    "gemini": {
+        "url": "https://gemini.google.com/chat",
+        "input_selector": "div.ql-editor.textarea",
+        "output_selector": ".response-container-content"
+    },
+    "chatgpt": {
+        "url": "https://chat.openai.com/",
+        "input_selector": "#prompt-textarea",
+        "output_selector": "div[data-message-author-role='assistant']"
+    },
+    "claude": {
+        "url": "https://claude.ai/chats",
+        "input_selector": "div[contenteditable='true']",
+        "output_selector": "div[data-is-response='true']"
+    },
+    "manus": {
+        "url": "https://manus.ai/",
+        "input_selector": "REPLACE_WITH_MANUS_INPUT_SELECTOR",
+        "output_selector": "REPLACE_WITH_MANUS_OUTPUT_SELECTOR"
+    }
+}
